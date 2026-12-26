@@ -7,45 +7,74 @@ const API=import.meta.env.VITE_API_URL||'http://localhost:5000/api';
 const today=new Date();const dateText=d=>new Date(d).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'});
 const statusOf=d=>{const n=Math.ceil((new Date(d).setHours(0,0,0,0)-new Date().setHours(0,0,0,0))/86400000);return n<0?'Expired':n<=30?'Expiring Soon':'Safe'};
 
-function findExpiryDate(ocrText) {
-  const lines = (ocrText || '').replace(/\r/g, '\n').split('\n');
-  const monthNames = {
-    JAN:1, JANUARY:1, FEB:2, FEBRUARY:2, MAR:3, MARCH:3,
-    APR:4, APRIL:4, MAY:5, JUN:6, JUNE:6, JUL:7, JULY:7,
-    AUG:8, AUGUST:8, SEP:9, SEPT:9, SEPTEMBER:9,
-    OCT:10, OCTOBER:10, NOV:11, NOVEMBER:11, DEC:12, DECEMBER:12
-  };
-  const makeDate = (month, year) => {
-    let y = Number(year);
-    if (y < 100) y += 2000;
-    const m = Number(month);
-    if (m < 1 || m > 12 || y < 2000 || y > 2099) return null;
-    return new Date(y, m, 0).toISOString().slice(0, 10);
-  };
-  const label = /(EXP(?:IRY)?|EXP\\s*DT|USE\\s*BEFORE|BEST\\s*BEFORE|BBE)/i;
 
-  // Only accept dates close to an expiry label, so MFG dates are less likely to be mistaken.
-  for (let i = 0; i < lines.length; i++) {
-    if (!label.test(lines[i])) continue;
-    const context = `${lines[i]} ${lines[i + 1] || ''}`;
-    let m = context.match(/\\b(0?[1-9]|1[0-2])\\s*[/.\\-]\\s*(20\\d{2}|\\d{2})\\b/);
-    if (m) {
-      const result = makeDate(m[1], m[2]);
-      if (result) return result;
-    }
-    m = context.match(/\\b(JANUARY|FEBRUARY|MARCH|APRIL|MAY|JUNE|JULY|AUGUST|SEPTEMBER|OCTOBER|NOVEMBER|DECEMBER|JAN|FEB|MAR|APR|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\\.?\\s*[/-]?\\s*(20\\d{2}|\\d{2})\\b/i);
-    if (m) {
-      const result = makeDate(monthNames[m[1].toUpperCase()], m[2]);
-      if (result) return result;
-    }
-    m = context.match(/\\b(20\\d{2}|\\d{2})\\s*[/.\\-]\\s*(0?[1-9]|1[0-2])\\b/);
-    if (m) {
-      const result = makeDate(m[2], m[1]);
-      if (result) return result;
-    }
+function findExpiryDate(ocrText) {
+  const text = (ocrText || '')
+    .toUpperCase()
+    .replace(/\r/g, '\n')
+    .replace(/[|]/g, ' ')
+    .replace(/\s+/g, ' ');
+
+  const months = {
+    JAN: '01', JANUARY: '01',
+    FEB: '02', FEBRUARY: '02',
+    MAR: '03', MARCH: '03',
+    APR: '04', APRIL: '04',
+    MAY: '05',
+    JUN: '06', JUNE: '06',
+    JUL: '07', JULY: '07',
+    AUG: '08', AUGUST: '08',
+    SEP: '09', SEPT: '09', SEPTEMBER: '09',
+    OCT: '10', OCTOBER: '10',
+    NOV: '11', NOVEMBER: '11',
+    DEC: '12', DECEMBER: '12'
+  };
+
+  const monthPattern =
+    'JANUARY|FEBRUARY|MARCH|APRIL|MAY|JUNE|JULY|AUGUST|SEPTEMBER|OCTOBER|NOVEMBER|DECEMBER|JAN|FEB|MAR|APR|JUN|JUL|AUG|SEP|OCT|NOV|DEC';
+
+  const datePattern = new RegExp(
+    `\\b(${monthPattern})\\.?\\s*[-/]?\\s*(20\\d{2}|\\d{2})\\b|\\b(0?[1-9]|1[0-2])[-/.](20\\d{2}|\\d{2})\\b`,
+    'gi'
+  );
+
+  const expiryIndex = text.search(
+    /EXP(?:IRY)?\.?\s*(?:DATE|DT)?|USE\s*BEFORE|BEST\s*BEFORE|BBE/i
+  );
+
+  if (expiryIndex === -1) return null;
+
+  // Read a limited section after the expiry label.
+  const context = text.slice(expiryIndex, expiryIndex + 100);
+  const matches = [...context.matchAll(datePattern)];
+
+  if (matches.length === 0) return null;
+
+  const match = matches[0];
+
+  let month, year;
+
+  if (match[1]) {
+    month = months[match[1].toUpperCase()];
+    year = match[2];
+  } else {
+    month = String(match[3]).padStart(2, '0');
+    year = match[4];
   }
-  return null;
+
+  if (year.length === 2) year = '20' + year;
+
+  const y = Number(year);
+  const m = Number(month);
+
+  if (y < 2000 || y > 2099 || m < 1 || m > 12) {
+    return null;
+  }
+
+  // Expiry month is stored as the final day of that month.
+  return `${year}-${month}-${new Date(y, m, 0).getDate().toString().padStart(2, '0')}`;
 }
+
 
 function App(){
  const [token,setToken]=useState(localStorage.getItem('cs_token')||'');const [user,setUser]=useState(localStorage.getItem('cs_user')||'');const [authMode,setAuthMode]=useState('login');
