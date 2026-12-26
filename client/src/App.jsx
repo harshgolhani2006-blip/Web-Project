@@ -8,77 +8,89 @@ const today=new Date();const dateText=d=>new Date(d).toLocaleDateString('en-IN',
 const statusOf=d=>{const n=Math.ceil((new Date(d).setHours(0,0,0,0)-new Date().setHours(0,0,0,0))/86400000);return n<0?'Expired':n<=30?'Expiring Soon':'Safe'};
 
 
-function findExpiryDate(ocrText) {
-  const text = (ocrText || '')
-    .toUpperCase()
-    .replace(/\r/g, '\n')
-    .replace(/[|]/g, ' ')
-    .replace(/\s+/g, ' ');
 
-  const months = {
-    JAN: '01', JANUARY: '01',
-    FEB: '02', FEBRUARY: '02',
-    MAR: '03', MARCH: '03',
-    APR: '04', APRIL: '04',
-    MAY: '05',
-    JUN: '06', JUNE: '06',
-    JUL: '07', JULY: '07',
-    AUG: '08', AUGUST: '08',
-    SEP: '09', SEPT: '09', SEPTEMBER: '09',
-    OCT: '10', OCTOBER: '10',
-    NOV: '11', NOVEMBER: '11',
-    DEC: '12', DECEMBER: '12'
-  };
+const MONTHS = {
+  JAN: 1, JANUARY: 1, FEB: 2, FEBRUARY: 2,
+  MAR: 3, MARCH: 3, APR: 4, APRIL: 4,
+  MAY: 5, JUN: 6, JUNE: 6, JUL: 7, JULY: 7,
+  AUG: 8, AUGUST: 8, SEP: 9, SEPT: 9,
+  OCT: 10, OCTOBER: 10, NOV: 11, NOVEMBER: 11,
+  DEC: 12, DECEMBER: 12
+};
 
-  const monthPattern =
-    'JANUARY|FEBRUARY|MARCH|APRIL|MAY|JUNE|JULY|AUGUST|SEPTEMBER|OCTOBER|NOVEMBER|DECEMBER|JAN|FEB|MAR|APR|JUN|JUL|AUG|SEP|OCT|NOV|DEC';
-
-  const datePattern = new RegExp(
-    `\\b(${monthPattern})\\.?\\s*[-/]?\\s*(20\\d{2}|\\d{2})\\b|\\b(0?[1-9]|1[0-2])[-/.](20\\d{2}|\\d{2})\\b`,
-    'gi'
-  );
-
-  const expiryIndex = text.search(
-    /EXP(?:IRY)?\.?\s*(?:DATE|DT)?|USE\s*BEFORE|BEST\s*BEFORE|BBE/i
-  );
-
-  if (expiryIndex === -1) return null;
-
-  // Read a limited section after the expiry label.
-  const context = text.slice(expiryIndex, expiryIndex + 100);
-  const matches = [...context.matchAll(datePattern)];
-
-  if (matches.length === 0) return null;
-
-  const match = matches[0];
-
-  let month, year;
-
-  if (match[1]) {
-    month = months[match[1].toUpperCase()];
-    year = match[2];
-  } else {
-    month = String(match[3]).padStart(2, '0');
-    year = match[4];
-  }
-
-  if (year.length === 2) year = '20' + year;
-
-  const y = Number(year);
+function makeExpiryDate(month, year) {
+  let y = Number(year);
   const m = Number(month);
 
-  if (y < 2000 || y > 2099 || m < 1 || m > 12) {
-    return null;
+  if (y < 100) y += 2000;
+  if (m < 1 || m > 12 || y < 2000 || y > 2099) return null;
+
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+  return `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+}
+
+function findExpiryDates(ocrText) {
+  const lines = (ocrText || '')
+    .toUpperCase()
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean);
+
+  const expiryLabel = /\b(EXP|EXPIRY|EXPDATE|EXPIRYDATE|USE\s*BEFORE|BEST\s*BEFORE|BBE)\b/i;
+  const manufacturingLabel = /\b(MFG|MFD|MANUFACTURED|MANUFACTURING)\b/i;
+
+  const results = [];
+
+  function addCandidate(raw, month, year) {
+    const date = makeExpiryDate(month, year);
+    if (!date) return;
+
+    if (!results.some(item => item.date === date)) {
+      results.push({ date, raw, source: 'EXP label' });
+    }
   }
 
-  // Expiry month is stored as the final day of that month.
-  return `${year}-${month}-${new Date(y, m, 0).getDate().toString().padStart(2, '0')}`;
+  for (let i = 0; i < lines.length; i++) {
+    if (!expiryLabel.test(lines[i])) continue;
+
+    const context = [];
+
+    for (let j = i; j < Math.min(i + 3, lines.length); j++) {
+      if (j > i && manufacturingLabel.test(lines[j])) break;
+      context.push(lines[j]);
+    }
+
+    const text = context.join(' ');
+
+    const monthPattern = /\b(JANUARY|FEBRUARY|MARCH|APRIL|MAY|JUNE|JULY|AUGUST|SEPTEMBER|OCTOBER|NOVEMBER|DECEMBER|JAN|FEB|MAR|APR|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\.?\s*[-/.]?\s*(20\d{2}|\d{2})\b/g;
+
+    let match;
+
+    while ((match = monthPattern.exec(text)) !== null) {
+      addCandidate(match[0], MONTHS[match[1]], match[2]);
+    }
+
+    const numericPattern = /\b(0?[1-9]|1[0-2])\s*[-/.]\s*(20\d{2}|\d{2})\b/g;
+
+    while ((match = numericPattern.exec(text)) !== null) {
+      addCandidate(match[0], match[1], match[2]);
+    }
+  }
+
+  return results;
 }
 
 
 function App(){
  const [token,setToken]=useState(localStorage.getItem('cs_token')||'');const [user,setUser]=useState(localStorage.getItem('cs_user')||'');const [authMode,setAuthMode]=useState('login');
- const [page,setPage]=useState('overview');const [ocrText,setOcrText]=useState('');const [ocrExpiry,setOcrExpiry]=useState('');const [ocrFileName,setOcrFileName]=useState('');
+ const [page,setPage]=useState('overview');
+const [ocrText,setOcrText]=useState('');
+const [ocrExpiry,setOcrExpiry]=useState('');
+const [ocrFileName,setOcrFileName]=useState('');
+const [ocrCandidates,setOcrCandidates]=useState([]);
+const [ocrConfidence,setOcrConfidence]=useState(0);
   const [medicines,setMedicines]=useState([]);const [query,setQuery]=useState('');const [filter,setFilter]=useState('All');const [modal,setModal]=useState(false);const [selected,setSelected]=useState(null);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
  const [form,setForm]=useState({name:'',batch:'',expiry:'',quantity:1,notes:''});const [auth,setAuth]=useState({name:'',email:'',password:''});
  const headers={'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`}:{})};
@@ -93,24 +105,67 @@ function App(){
  function openEdit(m){setForm({name:m.name,batch:m.batch||'',expiry:m.expiry.slice(0,10),quantity:m.quantity||1,notes:m.notes||''});setSelected(m);setModal(true);}
  async function saveMedicine(e){e.preventDefault();setBusy(true);setError('');try{await request(selected?`/medicines/${selected._id}`:'/medicines',{method:selected?'PUT':'POST',body:JSON.stringify(form)});setModal(false);await load();}catch(e){setError(e.message);}finally{setBusy(false);}}
  async function remove(id){if(!confirm('Delete this medicine record?'))return;try{await request(`/medicines/${id}`,{method:'DELETE'});setSelected(null);load();}catch(e){setError(e.message);}}
- async function scanImage(file){
-    if(!file)return;
-    setBusy(true);setError('');setOcrFileName(file.name);setOcrText('');setOcrExpiry('');
-    try{
-      const {data}=await Tesseract.recognize(file,'eng');
-      const text=data.text||'';
-      setOcrText(text);
-      const found=findExpiryDate(text);
-      if(found){
-        setOcrExpiry(found);
-        setError('Possible expiry date found. Verify it against the original medicine strip before saving.');
-      }else{
-        setError('Expiry date not detected confidently. Check the recognized text and enter it manually if needed.');
+ 
+async function scanImage(file) {
+  if (!file) return;
+
+  setBusy(true);
+  setError('');
+  setOcrFileName(file.name);
+  setOcrText('');
+  setOcrExpiry('');
+  setOcrCandidates([]);
+  setOcrConfidence(0);
+
+  try {
+    // Read image using Tesseract OCR
+    const { data } = await Tesseract.recognize(file, 'eng', {
+      logger: (info) => {
+        if (info.status === 'recognizing text') {
+          console.log(
+            `OCR Progress: ${Math.round(info.progress * 100)}%`
+          );
+        }
       }
-    }catch{
-      setError('Could not read image. Please try a clearer photo or enter the date manually.');
-    }finally{setBusy(false);}
+    });
+
+    const text = data.text || '';
+    const confidence = Math.round(data.confidence || 0);
+
+    setOcrText(text);
+    setOcrConfidence(confidence);
+
+    // Find possible expiry dates
+    const candidates = findExpiryDates(text);
+
+    setOcrCandidates(candidates);
+
+    if (candidates.length > 0) {
+      setOcrExpiry(candidates[0].date);
+
+      setError(
+        'Possible expiry dates found. Please verify the correct date on the original medicine packaging.'
+      );
+    } else {
+      setOcrExpiry('');
+
+      setError(
+        'Expiry date not detected confidently. Please enter the date manually after checking the packaging.'
+      );
+    }
+
+  } catch (err) {
+    console.error('OCR Error:', err);
+
+    setError(
+      'Could not read image. Please upload a clearer medicine photo.'
+    );
+
+  } finally {
+    setBusy(false);
   }
+}
+
  useEffect(()=>{if(!token)return;const exp=medicines.filter(m=>statusOf(m.expiry)==='Expiring Soon');if(exp.length&&'Notification'in window&&Notification.permission==='default')Notification.requestPermission();if('Notification'in window&&Notification.permission==='granted'){exp.forEach(m=>{const days=Math.ceil((new Date(m.expiry)-new Date())/86400000);if(days===30)new Notification(`${m.name} expires in 30 days`,{body:'Please verify the expiry date on the package.'});});}},[medicines,token]);
  if(!token)return <div className="auth-wrap"><div className="auth-card"><div className="brand-mark"><Pill/></div><p className="eyebrow">MEDICINE SAFETY, SIMPLIFIED</p><h1>Welcome to <span>CutStrip</span></h1><p className="muted">Keep track of every medicine strip before it expires.</p><form onSubmit={authenticate} className="auth-form">{authMode==='register'&&<label>Full name<input required value={auth.name} onChange={e=>setAuth({...auth,name:e.target.value})} placeholder="Your name"/></label>}<label>Email address<input type="email" required value={auth.email} onChange={e=>setAuth({...auth,email:e.target.value})} placeholder="you@example.com"/></label><label>Password<input type="password" minLength="6" required value={auth.password} onChange={e=>setAuth({...auth,password:e.target.value})} placeholder="At least 6 characters"/></label>{error&&<p className="error">{error}</p>}<button className="primary full" type="submit">{authMode==='login'?'Sign in':'Create account'}</button></form><p className="switch">{authMode==='login'?"New to CutStrip?":"Already have an account?"} <button onClick={()=>{setAuthMode(authMode==='login'?'register':'login');setError('')}}>{authMode==='login'?'Create account':'Sign in'}</button></p><p className="tiny">Your medicine records are private to your account.</p></div></div>;
  return <div className="app-shell"><aside className="sidebar"><div className="logo"><span className="logo-icon"><Pill size={21}/></span><b>CutStrip</b></div><div className="side-label">WORKSPACE</div><button className={`nav ${page==='overview'?'active':''}`} onClick={()=>setPage('overview')}><Activity size={18}/> Overview</button><button className="nav" onClick={()=>{setPage('overview');setFilter('All');setTimeout(()=>document.getElementById('inventory')?.scrollIntoView({behavior:'smooth'}),0)}}><Pill size={18}/> My medicines</button><button className={`nav ${page==='ocr'?'active':''}`} onClick={()=>setPage('ocr')}><ScanLine size={18}/> OCR Scanner</button><div className="side-bottom"><div className="profile"><div className="avatar">{(user||'U')[0].toUpperCase()}</div><div><b>{user}</b><small>Personal account</small></div><button className="icon-btn" onClick={logout} title="Sign out"><LogOut size={17}/></button></div></div></aside>
@@ -133,6 +188,39 @@ function App(){
       {busy&&<p className="ocr-progress">Reading image… please wait.</p>}
       {error&&<p className="ocr-message">{error}</p>}
       {ocrText&&<div className="ocr-result"><h4>Recognized text</h4><pre>{ocrText}</pre></div>}
+
+{ocrText && (
+  <div className="ocr-result">
+    <h4>OCR Confidence</h4>
+    <strong>{ocrConfidence}%</strong>
+    <p>
+      {ocrConfidence >= 80
+        ? 'Good text recognition. Verify the expiry date.'
+        : 'Low recognition confidence. Try a clearer photo.'}
+    </p>
+  </div>
+)}
+
+{ocrCandidates.length > 0 && (
+  <div className="ocr-result">
+    <h4>Select correct expiry date</h4>
+
+    {ocrCandidates.map((candidate, index) => (
+      <label key={index} style={{ display: 'block', margin: '10px 0' }}>
+        <input
+          type="radio"
+          name="ocrExpiry"
+          checked={ocrExpiry === candidate.date}
+          onChange={() => setOcrExpiry(candidate.date)}
+        />
+        {' '}
+        {dateText(candidate.date)}
+        <small> ({candidate.raw})</small>
+      </label>
+    ))}
+  </div>
+)}
+
       {ocrExpiry&&<div className="ocr-date-result"><span>Possible expiry date</span><strong>{dateText(ocrExpiry)}</strong><small>Check this date against the original packaging before saving.</small><button className="primary" onClick={()=>{setPage('overview');setTimeout(()=>openAdd(),0)}}><Plus size={17}/> Add medicine with this date</button></div>}
     </div>
     <p className="ocr-safety"><ShieldCheck size={16}/> OCR can misread printed text. It does not identify a medicine or confirm that it is safe to use. Always verify the expiry date on the original package.</p>
