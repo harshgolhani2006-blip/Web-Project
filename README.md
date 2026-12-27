@@ -38,7 +38,7 @@ Backend health check: `http://localhost:5000/api/health`
 ## Open it on your Redmi Y3
 For a phone on the same Wi-Fi as your PC, start Vite with `npm run dev` (already binds to `0.0.0.0`), find your PC's local IPv4 using `ipconfig`, then open `http://PC-IP:5173` in Chrome. For API access from the phone, create `client/.env` with:
 ```
-VITE_API_URL=http://PC-IP:5000/api
+VITE_API_URL=http://localhost:5000/api
 ```
 Restart `npm run dev`. Allow Node.js through Windows Firewall on private networks. This local Wi-Fi method works only while the PC and server are running.
 

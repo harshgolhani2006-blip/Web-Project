@@ -1,6 +1,6 @@
 import { Activity, AlertTriangle, CalendarDays, Camera, CheckCircle2, ChevronRight, Download, LogOut, Pill, Plus, Search, ShieldCheck, Trash2, X, ScanLine } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
 import Tesseract from 'tesseract.js';
 
 const API=import.meta.env.VITE_API_URL||'http://localhost:5000/api';
@@ -30,69 +30,95 @@ function makeExpiryDate(month, year) {
   return `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
 }
 
-function findExpiryDates(ocrText) {
-  const lines = (ocrText || '')
-    .toUpperCase()
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .map(line => line.trim())
-    .filter(Boolean);
 
-  const expiryLabel = /\b(EXP|EXPIRY|EXPDATE|EXPIRYDATE|USE\s*BEFORE|BEST\s*BEFORE|BBE)\b/i;
-  const manufacturingLabel = /\b(MFG|MFD|MANUFACTURED|MANUFACTURING)\b/i;
 
-  const results = [];
+function findMedicineDates(ocrText) {
+  const text = (ocrText || '').toUpperCase();
 
-  function addCandidate(raw, month, year) {
+  const pattern =
+    /\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\.?\s*[-/.]?\s*(20\d{2}|\d{2})\b|\b(0?[1-9]|1[0-2])\s*[-/.]\s*(20\d{2}|\d{2})\b/g;
+
+  const dates = [];
+  let match;
+
+  while ((match = pattern.exec(text)) !== null) {
+    const month = match[1]
+      ? MONTHS[match[1].slice(0, 3)]
+      : Number(match[3]);
+
+    const year = match[1] ? match[2] : match[4];
     const date = makeExpiryDate(month, year);
-    if (!date) return;
 
-    if (!results.some(item => item.date === date)) {
-      results.push({ date, raw, source: 'EXP label' });
-    }
+    if (date) dates.push(date);
   }
 
-  for (let i = 0; i < lines.length; i++) {
-    if (!expiryLabel.test(lines[i])) continue;
+  const hasMfg = /\b(MFG|MFD|MANUFACTURED|MANUFACTURING)\b/.test(text);
+  const hasExp = /\b(EXP|EXPIRY|EXPDATE|EXPIRYDATE|USE\s*BEFORE|BEST\s*BEFORE|BBE)\b/.test(text);
 
-    const context = [];
-
-    for (let j = i; j < Math.min(i + 3, lines.length); j++) {
-      if (j > i && manufacturingLabel.test(lines[j])) break;
-      context.push(lines[j]);
-    }
-
-    const text = context.join(' ');
-
-    const monthPattern = /\b(JANUARY|FEBRUARY|MARCH|APRIL|MAY|JUNE|JULY|AUGUST|SEPTEMBER|OCTOBER|NOVEMBER|DECEMBER|JAN|FEB|MAR|APR|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\.?\s*[-/.]?\s*(20\d{2}|\d{2})\b/g;
-
-    let match;
-
-    while ((match = monthPattern.exec(text)) !== null) {
-      addCandidate(match[0], MONTHS[match[1]], match[2]);
-    }
-
-    const numericPattern = /\b(0?[1-9]|1[0-2])\s*[-/.]\s*(20\d{2}|\d{2})\b/g;
-
-    while ((match = numericPattern.exec(text)) !== null) {
-      addCandidate(match[0], match[1], match[2]);
-    }
-  }
-
-  return results;
+  return {
+    mfg: hasMfg && hasExp && dates.length >= 2 ? dates[0] : '',
+    expiry: hasExp
+      ? (hasMfg && dates.length >= 2 ? dates[1] : dates[0] || '')
+      : ''
+  };
 }
 
 
+
+
 function App(){
- const [token,setToken]=useState(localStorage.getItem('cs_token')||'');const [user,setUser]=useState(localStorage.getItem('cs_user')||'');const [authMode,setAuthMode]=useState('login');
- const [page,setPage]=useState('overview');
+const ocrWorkerRef = useRef(null);
+const [token,setToken]=useState(localStorage.getItem('cs_token')||'');const [user,setUser]=useState(localStorage.getItem('cs_user')||'');const [authMode,setAuthMode]=useState('login');
+const [page,setPage]=useState('overview');
 const [ocrText,setOcrText]=useState('');
 const [ocrExpiry,setOcrExpiry]=useState('');
+const [ocrMfg,setOcrMfg]=useState('');
 const [ocrFileName,setOcrFileName]=useState('');
 const [ocrCandidates,setOcrCandidates]=useState([]);
 const [ocrConfidence,setOcrConfidence]=useState(0);
-  const [medicines,setMedicines]=useState([]);const [query,setQuery]=useState('');const [filter,setFilter]=useState('All');const [modal,setModal]=useState(false);const [selected,setSelected]=useState(null);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
- const [form,setForm]=useState({name:'',batch:'',expiry:'',quantity:1,notes:''});const [auth,setAuth]=useState({name:'',email:'',password:''});
+  const [medicines,setMedicines]=useState([]);
+  const [publicMedicine, setPublicMedicine] = useState(null);
+const [publicLoading, setPublicLoading] = useState(false);
+const [publicError, setPublicError] = useState('');
+
+const publicId = new URLSearchParams(window.location.search).get('medicine');
+
+useEffect(() => {
+  if (!publicId) return;
+
+  async function fetchPublicMedicine() {
+    setPublicLoading(true);
+
+    try {
+      const response = await fetch(
+        `${API}/medicines/public/${publicId}`
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || 'Medicine not found');
+      }
+
+      setPublicMedicine(data.medicine);
+    } catch (error) {
+      setPublicError(error.message);
+    } finally {
+      setPublicLoading(false);
+    }
+  }
+
+  fetchPublicMedicine();
+}, [publicId]);
+  const [query,setQuery]=useState('');const [filter,setFilter]=useState('All');const [modal,setModal]=useState(false);const [selected,setSelected]=useState(null);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
+ const [form,setForm]=useState({
+  name:'',
+  batch:'',
+  mfg:'',
+  expiry:'',
+  quantity:1,
+  notes:''
+});;const [auth,setAuth]=useState({name:'',email:'',password:''});
  const headers={'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`}:{})};
  async function request(path,opts={}){const r=await fetch(API+path,{...opts,headers:{...headers,...opts.headers}});const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.message||'Something went wrong');return data;}
  async function load(){try{const d=await request('/medicines');setMedicines(d.medicines||[]);}catch(e){setError(e.message);}}
@@ -101,8 +127,30 @@ const [ocrConfidence,setOcrConfidence]=useState(0);
  function logout(){localStorage.removeItem('cs_token');localStorage.removeItem('cs_user');setToken('');setUser('');setMedicines([]);}
  const stats=useMemo(()=>({total:medicines.length,expired:medicines.filter(m=>statusOf(m.expiry)==='Expired').length,soon:medicines.filter(m=>statusOf(m.expiry)==='Expiring Soon').length,safe:medicines.filter(m=>statusOf(m.expiry)==='Safe').length}),[medicines]);
  const shown=medicines.filter(m=>(filter==='All'||statusOf(m.expiry)===filter)&&`${m.name} ${m.batch||''}`.toLowerCase().includes(query.toLowerCase()));
- function openAdd(){setForm({name:'',batch:'',expiry:ocrExpiry||'',quantity:1,notes:''});setSelected(null);setModal(true);}
- function openEdit(m){setForm({name:m.name,batch:m.batch||'',expiry:m.expiry.slice(0,10),quantity:m.quantity||1,notes:m.notes||''});setSelected(m);setModal(true);}
+ function openAdd(){
+  setForm({
+    name:'',
+    batch:'',
+    mfg:ocrMfg || '',
+    expiry:ocrExpiry || '',
+    quantity:1,
+    notes:''
+  });
+  setSelected(null);
+  setModal(true);
+}
+ function openEdit(m){
+  setForm({
+    name:m.name,
+    batch:m.batch || '',
+    mfg:m.mfg ? m.mfg.slice(0,10) : '',
+    expiry:m.expiry.slice(0,10),
+    quantity:m.quantity || 1,
+    notes:m.notes || ''
+  });
+  setSelected(m);
+  setModal(true);
+}
  async function saveMedicine(e){e.preventDefault();setBusy(true);setError('');try{await request(selected?`/medicines/${selected._id}`:'/medicines',{method:selected?'PUT':'POST',body:JSON.stringify(form)});setModal(false);await load();}catch(e){setError(e.message);}finally{setBusy(false);}}
  async function remove(id){if(!confirm('Delete this medicine record?'))return;try{await request(`/medicines/${id}`,{method:'DELETE'});setSelected(null);load();}catch(e){setError(e.message);}}
  
@@ -114,52 +162,46 @@ async function scanImage(file) {
   setOcrFileName(file.name);
   setOcrText('');
   setOcrExpiry('');
+  setOcrMfg('');
   setOcrCandidates([]);
   setOcrConfidence(0);
 
   try {
-    // Read image using Tesseract OCR
-    const { data } = await Tesseract.recognize(file, 'eng', {
-      logger: (info) => {
-        if (info.status === 'recognizing text') {
-          console.log(
-            `OCR Progress: ${Math.round(info.progress * 100)}%`
-          );
+    if (!ocrWorkerRef.current) {
+      ocrWorkerRef.current = await Tesseract.createWorker('eng', 1, {
+        logger: (info) => {
+          if (info.status === 'recognizing text') {
+            console.log(`OCR Progress: ${Math.round(info.progress * 100)}%`);
+          }
         }
-      }
-    });
+      });
+    }
 
+    const { data } = await ocrWorkerRef.current.recognize(file);
     const text = data.text || '';
     const confidence = Math.round(data.confidence || 0);
 
     setOcrText(text);
     setOcrConfidence(confidence);
 
-    // Find possible expiry dates
-    const candidates = findExpiryDates(text);
+    const dates = findMedicineDates(text);
 
-    setOcrCandidates(candidates);
+    setOcrMfg(dates.mfg);
+    setOcrExpiry(dates.expiry);
 
-    if (candidates.length > 0) {
-      setOcrExpiry(candidates[0].date);
+    setOcrCandidates(
+      dates.expiry ? [{ date: dates.expiry, raw: 'EXP date' }] : []
+    );
 
-      setError(
-        'Possible expiry dates found. Please verify the correct date on the original medicine packaging.'
-      );
+    if (dates.expiry) {
+      setError('Please verify the detected expiry date on the original package.');
     } else {
-      setOcrExpiry('');
-
-      setError(
-        'Expiry date not detected confidently. Please enter the date manually after checking the packaging.'
-      );
+      setError('Expiry date not detected. Please check the package and enter it manually.');
     }
 
   } catch (err) {
     console.error('OCR Error:', err);
-
-    setError(
-      'Could not read image. Please upload a clearer medicine photo.'
-    );
+    setError('Could not read image. Please upload a clearer medicine photo.');
 
   } finally {
     setBusy(false);
@@ -167,6 +209,63 @@ async function scanImage(file) {
 }
 
  useEffect(()=>{if(!token)return;const exp=medicines.filter(m=>statusOf(m.expiry)==='Expiring Soon');if(exp.length&&'Notification'in window&&Notification.permission==='default')Notification.requestPermission();if('Notification'in window&&Notification.permission==='granted'){exp.forEach(m=>{const days=Math.ceil((new Date(m.expiry)-new Date())/86400000);if(days===30)new Notification(`${m.name} expires in 30 days`,{body:'Please verify the expiry date on the package.'});});}},[medicines,token]);
+ if (publicId) {
+  if (publicLoading) {
+    return <div className="auth-wrap">Loading medicine details...</div>;
+  }
+
+  if (publicError) {
+    return <div className="auth-wrap">
+      <div className="auth-card">
+        <h2>Medicine not found</h2>
+        <p>{publicError}</p>
+      </div>
+    </div>;
+  }
+
+  if (publicMedicine) {
+    return (
+      <div className="auth-wrap">
+        <div className="auth-card">
+          <div className="brand-mark"><Pill /></div>
+          <p className="eyebrow">CUTSTRIP MEDICINE DETAILS</p>
+          <h1>{publicMedicine.name}</h1>
+
+          <div className="detail-grid">
+            <div>
+              <small>Manufacturing Date</small>
+              <b>{publicMedicine.mfg ? dateText(publicMedicine.mfg) : 'Not entered'}</b>
+            </div>
+
+            <div>
+              <small>Expiry Date</small>
+              <b>{dateText(publicMedicine.expiry)}</b>
+            </div>
+
+            <div>
+              <small>Batch Number</small>
+              <b>{publicMedicine.batch || 'Not entered'}</b>
+            </div>
+
+            <div>
+              <small>Quantity</small>
+              <b>{publicMedicine.quantity || 1}</b>
+            </div>
+
+            <div>
+              <small>Status</small>
+              <b>{statusOf(publicMedicine.expiry)}</b>
+            </div>
+          </div>
+
+          <p className="tiny">
+            Always verify the expiry date on the original medicine packaging.
+          </p>
+        </div>
+      </div>
+    );
+  }
+}
  if(!token)return <div className="auth-wrap"><div className="auth-card"><div className="brand-mark"><Pill/></div><p className="eyebrow">MEDICINE SAFETY, SIMPLIFIED</p><h1>Welcome to <span>CutStrip</span></h1><p className="muted">Keep track of every medicine strip before it expires.</p><form onSubmit={authenticate} className="auth-form">{authMode==='register'&&<label>Full name<input required value={auth.name} onChange={e=>setAuth({...auth,name:e.target.value})} placeholder="Your name"/></label>}<label>Email address<input type="email" required value={auth.email} onChange={e=>setAuth({...auth,email:e.target.value})} placeholder="you@example.com"/></label><label>Password<input type="password" minLength="6" required value={auth.password} onChange={e=>setAuth({...auth,password:e.target.value})} placeholder="At least 6 characters"/></label>{error&&<p className="error">{error}</p>}<button className="primary full" type="submit">{authMode==='login'?'Sign in':'Create account'}</button></form><p className="switch">{authMode==='login'?"New to CutStrip?":"Already have an account?"} <button onClick={()=>{setAuthMode(authMode==='login'?'register':'login');setError('')}}>{authMode==='login'?'Create account':'Sign in'}</button></p><p className="tiny">Your medicine records are private to your account.</p></div></div>;
  return <div className="app-shell"><aside className="sidebar"><div className="logo"><span className="logo-icon"><Pill size={21}/></span><b>CutStrip</b></div><div className="side-label">WORKSPACE</div><button className={`nav ${page==='overview'?'active':''}`} onClick={()=>setPage('overview')}><Activity size={18}/> Overview</button><button className="nav" onClick={()=>{setPage('overview');setFilter('All');setTimeout(()=>document.getElementById('inventory')?.scrollIntoView({behavior:'smooth'}),0)}}><Pill size={18}/> My medicines</button><button className={`nav ${page==='ocr'?'active':''}`} onClick={()=>setPage('ocr')}><ScanLine size={18}/> OCR Scanner</button><div className="side-bottom"><div className="profile"><div className="avatar">{(user||'U')[0].toUpperCase()}</div><div><b>{user}</b><small>Personal account</small></div><button className="icon-btn" onClick={logout} title="Sign out"><LogOut size={17}/></button></div></div></aside>
  <main className="main"><header className="topbar"><div><p className="eyebrow">YOUR HEALTH ORGANIZER</p><h2>Medicine overview</h2></div><div className="top-actions"><span className="date-chip"><CalendarDays size={16}/>{today.toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short',year:'numeric'})}</span><button className="primary" onClick={openAdd}><Plus size={18}/> Add medicine</button></div></header>
@@ -191,12 +290,12 @@ async function scanImage(file) {
 
 {ocrText && (
   <div className="ocr-result">
-    <h4>OCR Confidence</h4>
+    <h4>Scan Quality</h4>
     <strong>{ocrConfidence}%</strong>
     <p>
       {ocrConfidence >= 80
-        ? 'Good text recognition. Verify the expiry date.'
-        : 'Low recognition confidence. Try a clearer photo.'}
+        ? 'Clear scan. Please verify the detected dates.'
+        : 'Scan quality is low. Please check the dates carefully.'}
     </p>
   </div>
 )}
@@ -226,8 +325,42 @@ async function scanImage(file) {
     <p className="ocr-safety"><ShieldCheck size={16}/> OCR can misread printed text. It does not identify a medicine or confirm that it is safe to use. Always verify the expiry date on the original package.</p>
   </section>}
   </main>
- {modal&&<div className="overlay" onMouseDown={e=>e.target===e.currentTarget&&setModal(false)}><div className="modal"><div className="modal-head"><div><p className="eyebrow">INVENTORY DETAILS</p><h3>{selected?'Edit medicine':'Add a medicine'}</h3></div><button className="icon-btn" onClick={()=>setModal(false)}><X/></button></div><form onSubmit={saveMedicine} className="medicine-form"><label>Medicine name *<input required value={form.name} onChange={e=>setForm({...form,name:e.target.value})} placeholder="e.g. Paracetamol 500mg"/></label><label>Batch number<input value={form.batch} onChange={e=>setForm({...form,batch:e.target.value})} placeholder="Optional"/></label><label>Expiry date *<input required type="date" value={form.expiry} onChange={e=>setForm({...form,expiry:e.target.value})}/></label><label>Quantity<input type="number" min="1" value={form.quantity} onChange={e=>setForm({...form,quantity:e.target.value})}/></label><label className="wide">Notes<textarea rows="3" value={form.notes} onChange={e=>setForm({...form,notes:e.target.value})} placeholder="Optional notes"/></label><div className="modal-actions wide">{selected&&<button type="button" className="danger-btn" onClick={()=>remove(selected._id)}><Trash2 size={16}/> Delete</button>}<button type="button" className="outline" onClick={()=>setModal(false)}>Cancel</button><button disabled={busy} className="primary" type="submit">{busy?'Please wait…':selected?'Save changes':'Save medicine'}</button></div></form></div></div>}
- {selected&&!modal&&<div className="overlay" onMouseDown={e=>e.target===e.currentTarget&&setSelected(null)}><div className="modal detail-modal"><div className="modal-head"><div><p className="eyebrow">MEDICINE DETAILS</p><h3>{selected.name}</h3></div><button className="icon-btn" onClick={()=>setSelected(null)}><X/></button></div><Status value={statusOf(selected.expiry)}/><div className="detail-grid"><div><small>Expiry date</small><b>{dateText(selected.expiry)}</b></div><div><small>Batch number</small><b>{selected.batch||'Not entered'}</b></div><div><small>Quantity</small><b>{selected.quantity||1}</b></div><div><small>Days remaining</small><b>{Math.ceil((new Date(selected.expiry)-new Date())/86400000)}</b></div></div><div className="qr-box"><QRCodeSVG value={`cutstrip:${selected._id}`} size={150}/><small>CutStrip medicine QR code</small></div><div className="modal-actions"><button className="outline" onClick={()=>{const svg=document.querySelector('.qr-box svg');const blob=new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='cutstrip-qr.svg';a.click()}}><Download size={16}/> Download QR</button><button className="primary" onClick={()=>openEdit(selected)}>Edit medicine</button></div></div></div>}
+ {modal&&<div className="overlay" onMouseDown={e=>e.target===e.currentTarget&&setModal(false)}><div className="modal"><div className="modal-head"><div><p className="eyebrow">INVENTORY DETAILS</p><h3>{selected?'Edit medicine':'Add a medicine'}</h3></div><button className="icon-btn" onClick={()=>setModal(false)}><X/></button></div><form onSubmit={saveMedicine} className="medicine-form"><label>Medicine name *<input required value={form.name} onChange={e=>setForm({...form,name:e.target.value})} placeholder="e.g. Paracetamol 500mg"/></label><label>Batch number<input value={form.batch} onChange={e=>setForm({...form,batch:e.target.value})} placeholder="Optional"/></label>
+ <label>Manufacturing date (MFG)
+  <input
+    type="date"
+    value={form.mfg}
+    onChange={e=>setForm({...form,mfg:e.target.value})}
+  />
+</label>
+<label>Expiry date *<input required type="date" value={form.expiry} onChange={e=>setForm({...form,expiry:e.target.value})}/></label><label>Quantity<input type="number" min="1" value={form.quantity} onChange={e=>setForm({...form,quantity:e.target.value})}/></label><label className="wide">Notes<textarea rows="3" value={form.notes} onChange={e=>setForm({...form,notes:e.target.value})} placeholder="Optional notes"/></label><div className="modal-actions wide">{selected&&<button type="button" className="danger-btn" onClick={()=>remove(selected._id)}><Trash2 size={16}/> Delete</button>}<button type="button" className="outline" onClick={()=>setModal(false)}>Cancel</button><button disabled={busy} className="primary" type="submit">{busy?'Please wait…':selected?'Save changes':'Save medicine'}</button></div></form></div></div>}
+ {selected&&!modal&&<div className="overlay" onMouseDown={e=>e.target===e.currentTarget&&setSelected(null)}><div className="modal detail-modal"><div className="modal-head"><div><p className="eyebrow">MEDICINE DETAILS</p><h3>{selected.name}</h3></div><button className="icon-btn" onClick={()=>setSelected(null)}><X/></button></div><Status value={statusOf(selected.expiry)}/>
+ <div className="detail-grid">
+  <div>
+    <small>Manufacturing date</small>
+    <b>{selected.mfg ? dateText(selected.mfg) : 'Not entered'}</b>
+  </div>
+  <div>
+    <small>Expiry date</small>
+    <b>{dateText(selected.expiry)}</b>
+  </div>
+  <div>
+    <small>Batch number</small>
+    <b>{selected.batch || 'Not entered'}</b>
+  </div>
+  <div>
+    <small>Quantity</small>
+    <b>{selected.quantity || 1}</b>
+  </div>
+  <div>
+    <small>Days remaining</small>
+    <b>{Math.ceil((new Date(selected.expiry)-new Date())/86400000)}</b>
+  </div>
+</div>
+ <div className="qr-box"><QRCodeSVG
+  value={`${window.location.origin}/?medicine=${selected._id}`}
+  size={150}
+/><small>CutStrip medicine QR code</small></div><div className="modal-actions"><button className="outline" onClick={()=>{const svg=document.querySelector('.qr-box svg');const blob=new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='cutstrip-qr.svg';a.click()}}><Download size={16}/> Download QR</button><button className="primary" onClick={()=>openEdit(selected)}>Edit medicine</button></div></div></div>}
  </div>;
 }
 function Stat({icon,label,value,tone,sub}){return <div className="stat-card"><div className={`stat-icon ${tone}`}>{icon}</div><div className="stat-label">{label}</div><div className="stat-value">{value}</div><div className="stat-sub">{sub}</div></div>}
