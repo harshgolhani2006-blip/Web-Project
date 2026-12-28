@@ -31,12 +31,11 @@ function makeExpiryDate(month, year) {
 }
 
 
-
 function findMedicineDates(ocrText) {
   const text = (ocrText || '').toUpperCase();
 
   const pattern =
-    /\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\.?\s*[-/.]?\s*(20\d{2}|\d{2})\b|\b(0?[1-9]|1[0-2])\s*[-/.]\s*(20\d{2}|\d{2})\b/g;
+    /\b(JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUN(?:E)?|JUL(?:Y)?|AUG(?:UST)?|SEP(?:TEMBER)?|OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?)\.?\s*[-/.]?\s*(20\d{2}|\d{2})\b|\b(0?[1-9]|1[0-2])\s*[-/.]\s*(20\d{2}|\d{2})\b/g;
 
   const dates = [];
   let match;
@@ -49,22 +48,89 @@ function findMedicineDates(ocrText) {
     const year = match[1] ? match[2] : match[4];
     const date = makeExpiryDate(month, year);
 
-    if (date) dates.push(date);
+    if (!date) continue;
+
+    dates.push({
+      date,
+      raw: match[0],
+      type: 'Unknown',
+      position: match.index
+    });
   }
 
-  const hasMfg = /\b(MFG|MFD|MANUFACTURED|MANUFACTURING)\b/.test(text);
-  const hasExp = /\b(EXP|EXPIRY|EXPDATE|EXPIRYDATE|USE\s*BEFORE|BEST\s*BEFORE|BBE)\b/.test(text);
+  const mfgLabels = [...text.matchAll(
+    /\b(?:MFG|MFD|MANUFACTURED|MANUFACTURING)\s*\.?\s*(?:DATE)?\b/g
+  )];
+
+  const expLabels = [...text.matchAll(
+    /\b(?:EXP|EXPIRY|EXPDATE|EXPIRYDATE|USE\s*BEFORE|BEST\s*BEFORE|BBE)\s*\.?\s*(?:DATE)?\b/g
+  )];
+
+  // If MFG and EXP labels appear before the dates,
+  // assign dates in the same order as the labels.
+  const labels = [
+    ...mfgLabels.map(m => ({ position: m.index, type: 'MFG' })),
+    ...expLabels.map(m => ({ position: m.index, type: 'EXP' }))
+  ].sort((a, b) => a.position - b.position);
+
+  if (
+    labels.length === dates.length &&
+    labels.every(label => label.position < dates[0]?.position)
+  ) {
+    dates.forEach((item, index) => {
+      item.type = labels[index].type;
+    });
+  } else {
+    dates.forEach(item => {
+      const before = text.slice(
+        Math.max(0, item.position - 65),
+        item.position
+      );
+
+      const mfg = before.lastIndexOf('MFG');
+      const mfd = before.lastIndexOf('MFD');
+      const exp = Math.max(
+        before.lastIndexOf('EXP'),
+        before.lastIndexOf('USE BEFORE'),
+        before.lastIndexOf('BEST BEFORE')
+      );
+
+      if (exp !== -1 && exp > Math.max(mfg, mfd)) {
+        item.type = 'EXP';
+      } else if (Math.max(mfg, mfd) !== -1) {
+        item.type = 'MFG';
+      }
+    });
+  }
+
+  const mfgDate = dates.find(d => d.type === 'MFG');
+  const expiryDates = dates.filter(d => d.type === 'EXP');
 
   return {
-    mfg: hasMfg && hasExp && dates.length >= 2 ? dates[0] : '',
-    expiry: hasExp
-      ? (hasMfg && dates.length >= 2 ? dates[1] : dates[0] || '')
-      : ''
+    mfg: mfgDate?.date || '',
+    expiry: expiryDates.length === 1 ? expiryDates[0].date : '',
+    expiryCandidates: expiryDates.map(({ date, raw }) => ({
+      date,
+      raw
+    }))
   };
 }
 
 
+function findMedicineBatch(ocrText) {
+  const text = (ocrText || '').toUpperCase();
 
+  const patterns = [
+    /\b(?:BATCH\s*(?:NO|NUMBER)?|LOT\s*NO|B\.?\s*NO)\s*[:#.-]?\s*([A-Z0-9/-]{3,20})\b/
+  ];
+
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    if (match) return match[1];
+  }
+
+  return '';
+}
 
 function App(){
 const ocrWorkerRef = useRef(null);
@@ -72,6 +138,7 @@ const [token,setToken]=useState(localStorage.getItem('cs_token')||'');const [use
 const [page,setPage]=useState('overview');
 const [ocrText,setOcrText]=useState('');
 const [ocrExpiry,setOcrExpiry]=useState('');
+const [ocrBatch,setOcrBatch]=useState('');
 const [ocrMfg,setOcrMfg]=useState('');
 const [ocrFileName,setOcrFileName]=useState('');
 const [ocrCandidates,setOcrCandidates]=useState([]);
@@ -130,7 +197,7 @@ useEffect(() => {
  function openAdd(){
   setForm({
     name:'',
-    batch:'',
+    batch:ocrBatch || '',
     mfg:ocrMfg || '',
     expiry:ocrExpiry || '',
     quantity:1,
@@ -154,6 +221,39 @@ useEffect(() => {
  async function saveMedicine(e){e.preventDefault();setBusy(true);setError('');try{await request(selected?`/medicines/${selected._id}`:'/medicines',{method:selected?'PUT':'POST',body:JSON.stringify(form)});setModal(false);await load();}catch(e){setError(e.message);}finally{setBusy(false);}}
  async function remove(id){if(!confirm('Delete this medicine record?'))return;try{await request(`/medicines/${id}`,{method:'DELETE'});setSelected(null);load();}catch(e){setError(e.message);}}
  
+ async function resizeOCRImage(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+
+    img.onload = () => {
+      const maxWidth = 1600;
+      const scale = Math.min(1, maxWidth / img.width);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      URL.revokeObjectURL(url);
+
+      canvas.toBlob(blob => {
+        if (blob) resolve(blob);
+        else reject(new Error('Image resize failed'));
+      }, 'image/jpeg', 0.85);
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Image could not load'));
+    };
+
+    img.src = url;
+  });
+}
+
 async function scanImage(file) {
   if (!file) return;
 
@@ -163,50 +263,75 @@ async function scanImage(file) {
   setOcrText('');
   setOcrExpiry('');
   setOcrMfg('');
+  setOcrBatch('');
   setOcrCandidates([]);
   setOcrConfidence(0);
 
   try {
     if (!ocrWorkerRef.current) {
       ocrWorkerRef.current = await Tesseract.createWorker('eng', 1, {
-        logger: (info) => {
+        logger: info => {
           if (info.status === 'recognizing text') {
-            console.log(`OCR Progress: ${Math.round(info.progress * 100)}%`);
+            console.log(
+              `OCR Progress: ${Math.round(info.progress * 100)}%`
+            );
           }
         }
       });
     }
 
-    const { data } = await ocrWorkerRef.current.recognize(file);
+   const optimizedImage = await resizeOCRImage(file);
+const { data } = await ocrWorkerRef.current.recognize(optimizedImage);
+
     const text = data.text || '';
     const confidence = Math.round(data.confidence || 0);
 
     setOcrText(text);
     setOcrConfidence(confidence);
 
-    const dates = findMedicineDates(text);
+    const result = findMedicineDates(text);
+    console.log('RAW OCR TEXT:', JSON.stringify(text));
+console.log(
+  'DATE AREA:',
+  text.slice(
+    Math.max(0, text.indexOf('02') - 100),
+    text.indexOf('02') + 150
+  )
+);
+    const batch = findMedicineBatch(text);
+setOcrBatch(batch);
 
-    setOcrMfg(dates.mfg);
-    setOcrExpiry(dates.expiry);
+    setOcrMfg(result.mfg);
 
-    setOcrCandidates(
-      dates.expiry ? [{ date: dates.expiry, raw: 'EXP date' }] : []
-    );
+    const candidates = result.expiryCandidates.map(item => ({
+      date: item.date,
+      raw: item.raw
+    }));
 
-    if (dates.expiry) {
-      setError('Please verify the detected expiry date on the original package.');
+    setOcrCandidates(candidates);
+
+    // Automatically select only when exactly one EXP date is identified.
+    if (candidates.length === 1) {
+      setOcrExpiry(candidates[0].date);
+      setError(
+        'One possible expiry date detected. Verify it on the original package.'
+      );
+    } else if (candidates.length > 1) {
+      setOcrExpiry('');
+      setError('Multiple expiry dates detected. Please select the correct EXP date.');
     } else {
-      setError('Expiry date not detected. Please check the package and enter it manually.');
+      setOcrExpiry('');
+      setError('Expiry date not detected confidently. Please enter it manually.');
     }
 
   } catch (err) {
     console.error('OCR Error:', err);
     setError('Could not read image. Please upload a clearer medicine photo.');
-
   } finally {
     setBusy(false);
   }
 }
+
 
  useEffect(()=>{if(!token)return;const exp=medicines.filter(m=>statusOf(m.expiry)==='Expiring Soon');if(exp.length&&'Notification'in window&&Notification.permission==='default')Notification.requestPermission();if('Notification'in window&&Notification.permission==='granted'){exp.forEach(m=>{const days=Math.ceil((new Date(m.expiry)-new Date())/86400000);if(days===30)new Notification(`${m.name} expires in 30 days`,{body:'Please verify the expiry date on the package.'});});}},[medicines,token]);
  if (publicId) {
@@ -352,10 +477,28 @@ async function scanImage(file) {
     ))}
   </div>
 )}
+{ocrBatch && (
+  <div className="ocr-date-result">
+    <span>Detected Batch Number</span>
+    <strong>{ocrBatch}</strong>
+    <small>Please verify this number on the original packaging.</small>
+  </div>
+)}
 
-      {ocrExpiry&&<div className="ocr-date-result"><span>Possible expiry date</span><strong>{dateText(ocrExpiry)}</strong><small>Check this date against the original packaging before saving.</small><button className="primary" onClick={()=>{setPage('overview');setTimeout(()=>openAdd(),0)}}><Plus size={17}/> Add medicine with this date</button></div>}
+{ocrExpiry && (
+  <div className="ocr-date-result">
+    <span>Possible expiry date</span>
+    <strong>{dateText(ocrExpiry)}</strong>
+    <small>Check this date against the original packaging before saving.</small>
+    <button className="primary" onClick={()=>{setPage('overview');setTimeout(()=>openAdd(),0)}}>
+      <Plus size={17}/> Add medicine with this date
+    </button>
+  </div>
+)}
     </div>
-    <p className="ocr-safety"><ShieldCheck size={16}/> OCR can misread printed text. It does not identify a medicine or confirm that it is safe to use. Always verify the expiry date on the original package.</p>
+    <p className="ocr-safety">
+      <ShieldCheck size={16}/> OCR can misread printed text. It does not identify a medicine or confirm that it is safe to use. Always verify the expiry date on the original package.
+    </p>
   </section>}
   </main>
  {modal&&<div className="overlay" onMouseDown={e=>e.target===e.currentTarget&&setModal(false)}><div className="modal"><div className="modal-head"><div><p className="eyebrow">INVENTORY DETAILS</p><h3>{selected?'Edit medicine':'Add a medicine'}</h3></div><button className="icon-btn" onClick={()=>setModal(false)}><X/></button></div><form onSubmit={saveMedicine} className="medicine-form"><label>Medicine name *<input required value={form.name} onChange={e=>setForm({...form,name:e.target.value})} placeholder="e.g. Paracetamol 500mg"/></label><label>Batch number<input value={form.batch} onChange={e=>setForm({...form,batch:e.target.value})} placeholder="Optional"/></label>
