@@ -282,7 +282,40 @@ async function scanImage(file) {
       <div className="ocr-upload-icon"><Camera size={28}/></div>
       <h3>Upload medicine strip photo</h3>
       <p>For best results, use a clear, well-lit close-up where the EXP text and date are readable.</p>
-      <label className="ocr-file-button"><Camera size={17}/> Choose photo or open camera<input type="file" accept="image/*" capture="environment" onChange={e=>scanImage(e.target.files?.[0])}/></label>
+     <div className="ocr-upload-options">
+
+  {/* Gallery Upload */}
+  <label className="ocr-file-button">
+    <Camera size={17} />
+    Choose from Gallery
+    <input
+      type="file"
+      accept="image/*"
+      onChange={e => {
+        const file = e.target.files?.[0];
+        if (file) scanImage(file);
+        e.target.value = '';
+      }}
+    />
+  </label>
+
+  {/* Camera Capture */}
+  <label className="ocr-file-button">
+    <Camera size={17} />
+    Open Camera
+    <input
+      type="file"
+      accept="image/*"
+      capture="environment"
+      onChange={e => {
+        const file = e.target.files?.[0];
+        if (file) scanImage(file);
+        e.target.value = '';
+      }}
+    />
+  </label>
+
+</div>
       {ocrFileName&&<p className="ocr-filename">Selected: {ocrFileName}</p>}
       {busy&&<p className="ocr-progress">Reading image… please wait.</p>}
       {error&&<p className="ocr-message">{error}</p>}
@@ -358,7 +391,7 @@ async function scanImage(file) {
   </div>
 </div>
  <div className="qr-box"><QRCodeSVG
-  value={`${window.location.origin}/?medicine=${selected._id}`}
+  value={`http://10.134.250.190:5173/?medicine=${selected._id}`}
   size={150}
 /><small>CutStrip medicine QR code</small></div><div className="modal-actions"><button className="outline" onClick={()=>{const svg=document.querySelector('.qr-box svg');const blob=new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='cutstrip-qr.svg';a.click()}}><Download size={16}/> Download QR</button><button className="primary" onClick={()=>openEdit(selected)}>Edit medicine</button></div></div></div>}
  </div>;

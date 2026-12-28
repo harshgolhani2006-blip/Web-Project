@@ -37,3 +37,20 @@
   .ocr-card{padding:22px 17px}
   .ocr-file-button{width:100%;justify-content:center}
 }
+.ocr-upload-options {
+  display: flex;
+  gap: 15px;
+  flex-wrap: wrap;
+  margin-top: 20px;
+}
+
+.ocr-upload-options .ocr-file-button {
+  flex: 1;
+  min-width: 180px;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ocr-upload-options input[type="file"] {
+  display: none;
+}
