@@ -542,5 +542,3 @@ setOcrBatch(batch);
 function Stat({icon,label,value,tone,sub}){return <div className="stat-card"><div className={`stat-icon ${tone}`}>{icon}</div><div className="stat-label">{label}</div><div className="stat-value">{value}</div><div className="stat-sub">{sub}</div></div>}
 function Status({value}){return <span className={`status ${value==='Safe'?'safe':value==='Expired'?'expired':'soon'}`}><i/>{value}</span>}
 export default App;
-
-
