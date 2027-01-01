@@ -31,11 +31,13 @@ function makeExpiryDate(month, year) {
 }
 
 
+
 function findMedicineDates(ocrText) {
   const text = (ocrText || '').toUpperCase();
 
+  // Supports 02.2025, 01-2028, JUL 2025, JAN-28
   const pattern =
-    /\b(JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUN(?:E)?|JUL(?:Y)?|AUG(?:UST)?|SEP(?:TEMBER)?|OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?)\.?\s*[-/.]?\s*(20\d{2}|\d{2})\b|\b(0?[1-9]|1[0-2])\s*[-/.]\s*(20\d{2}|\d{2})\b/g;
+    /\b(JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUN(?:E)?|JUL(?:Y)?|AUG(?:UST)?|SEP(?:TEMBER)?|OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?)\.?\s*[-/.]?\s*(20\d{2}|\d{2})\b|\b(0?[1-9]|1[0-2])\s*[./-]\s*(20\d{2}|\d{2})\b/g;
 
   const dates = [];
   let match;
@@ -46,7 +48,10 @@ function findMedicineDates(ocrText) {
       : Number(match[3]);
 
     const year = match[1] ? match[2] : match[4];
+
     const date = makeExpiryDate(month, year);
+
+    console.log('DATE MATCH:', match[0], 'CONVERTED:', date);
 
     if (!date) continue;
 
@@ -58,63 +63,55 @@ function findMedicineDates(ocrText) {
     });
   }
 
+  // Identify MFG and EXP labels
   const mfgLabels = [...text.matchAll(
-    /\b(?:MFG|MFD|MANUFACTURED|MANUFACTURING)\s*\.?\s*(?:DATE)?\b/g
+    /\b(?:MFG|MFD|MANUFACTURED|MANUFACTURING)\s*\.?\s*DATE\b/g
   )];
 
   const expLabels = [...text.matchAll(
-    /\b(?:EXP|EXPIRY|EXPDATE|EXPIRYDATE|USE\s*BEFORE|BEST\s*BEFORE|BBE)\s*\.?\s*(?:DATE)?\b/g
+    /\b(?:EXP|EXPIRY|EXPDATE|EXPIRYDATE|USE\s*BEFORE|BEST\s*BEFORE|BBE)\s*\.?\s*DATE\b/g
   )];
 
-  // If MFG and EXP labels appear before the dates,
-  // assign dates in the same order as the labels.
   const labels = [
-    ...mfgLabels.map(m => ({ position: m.index, type: 'MFG' })),
-    ...expLabels.map(m => ({ position: m.index, type: 'EXP' }))
+    ...mfgLabels.map(m => ({
+      position: m.index,
+      type: 'MFG'
+    })),
+    ...expLabels.map(m => ({
+      position: m.index,
+      type: 'EXP'
+    }))
   ].sort((a, b) => a.position - b.position);
 
+  // When labels occur together before dates,
+  // match them in printed order.
   if (
-    labels.length === dates.length &&
-    labels.every(label => label.position < dates[0]?.position)
+    dates.length === labels.length &&
+    dates.length > 0 &&
+    labels.every(label => label.position < dates[0].position)
   ) {
     dates.forEach((item, index) => {
       item.type = labels[index].type;
-    });
-  } else {
-    dates.forEach(item => {
-      const before = text.slice(
-        Math.max(0, item.position - 65),
-        item.position
-      );
-
-      const mfg = before.lastIndexOf('MFG');
-      const mfd = before.lastIndexOf('MFD');
-      const exp = Math.max(
-        before.lastIndexOf('EXP'),
-        before.lastIndexOf('USE BEFORE'),
-        before.lastIndexOf('BEST BEFORE')
-      );
-
-      if (exp !== -1 && exp > Math.max(mfg, mfd)) {
-        item.type = 'EXP';
-      } else if (Math.max(mfg, mfd) !== -1) {
-        item.type = 'MFG';
-      }
     });
   }
 
   const mfgDate = dates.find(d => d.type === 'MFG');
   const expiryDates = dates.filter(d => d.type === 'EXP');
 
+  console.log('FINAL DATE RESULTS:', dates);
+
   return {
     mfg: mfgDate?.date || '',
-    expiry: expiryDates.length === 1 ? expiryDates[0].date : '',
+    expiry: expiryDates.length === 1
+      ? expiryDates[0].date
+      : '',
     expiryCandidates: expiryDates.map(({ date, raw }) => ({
       date,
       raw
     }))
   };
 }
+
 
 
 function findMedicineBatch(ocrText) {
